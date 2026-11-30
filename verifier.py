@@ -29,9 +29,10 @@ def main():
                     "Explique ce que montre la figure et cite la page.")
         log = io.StringIO()
         with redirect_stdout(log):
-            run_agent(engine,question,image,args.model)
+            result = run_agent(engine,question,image,args.model)
         trace = log.getvalue()
         print(trace)
+        assert result['hits'] and result['answer'].strip() and 'p. ' in result['answer']
         assert all(marker in trace for marker in ('Action','Observation','Réponse')), trace
 
 if __name__ == '__main__':

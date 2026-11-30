@@ -9,7 +9,6 @@ import numpy as np
 import open_clip
 import torch
 from PIL import Image
-from langchain.agents import create_agent
 from langchain_core.tools import tool
 from langchain_ollama import ChatOllama
 from extraction import extract
@@ -19,11 +18,11 @@ class Retriever:
     def __init__(self, pdf, root):
         self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
         self.model, _, self.preprocess = open_clip.create_model_and_transforms(
-            'ViT-B-32', pretrained='openai', device=self.device)
+            'ViT-B-32', pretrained='openai', force_quick_gelu=True, device=self.device)
         self.model.eval()
         self.tokenize = open_clip.get_tokenizer('ViT-B-32')
         digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
-        self.directory = root / 'clip-vit-b32-openai-v1' / digest
+        self.directory = root / 'clip-vit-b32-openai-quickgelu-v2' / digest
         metadata = self.directory / 'passages.json'
         database = self.directory / 'vecteurs.faiss'
         if metadata.exists() and database.exists():
@@ -83,49 +82,102 @@ class Retriever:
 
 
 def run_agent(retriever, question, image, model):
+    """Boucle ReAct explicite. Le LLM planifie, le graphe valide la recherche et les citations."""
     from base64 import b64encode
     from io import BytesIO
+    from typing import TypedDict
     from langchain_core.messages import HumanMessage
+    from langgraph.graph import END, START, StateGraph
+    from pydantic import BaseModel, Field
+
+    llm = ChatOllama(model=model, temperature=0, num_predict=240, num_ctx=4096)
+
+    class Plan(BaseModel):
+        query: str = Field(description='Short English search query for the paper')
+        use_image: bool = Field(description='Include the query figure in visual retrieval')
+
+    class State(TypedDict, total=False):
+        query: str
+        use_image: bool
+        hits: list[dict]
+        turns: int
+        answer: str
 
     @tool
     def retriever_tool(query: str, use_image: bool = False) -> str:
-        """Retrieve English text and figures from Attention Is All You Need.
-        Use a short English query. Set use_image when the user's image should participate.
-        Each observation contains an evidence ID, a page, a content type and a cosine score."""
+        """Find related passages and figures in Attention Is All You Need by English text or an attached image."""
         matches = retriever.search(query, image if use_image else None)
-        # Les extraits textuels de la même page donnent du contexte à la figure.
-        evidence = []
         for match in matches:
-            record = dict(match)
-            if record['kind']=='image':
-                record['page_context'] = ' '.join(r['content'] for r in retriever.records
-                    if r['kind']=='text' and r['page']==record['page'])[:1800]
-            evidence.append(record)
-        return json.dumps(evidence, ensure_ascii=False)
+            if match['kind']=='image':
+                match['page_context'] = ' '.join(r['content'] for r in retriever.records
+                    if r['kind']=='text' and r['page']==match['page'])[:1000]
+        return json.dumps(matches,ensure_ascii=False)
 
-    agent = create_agent(ChatOllama(model=model, temperature=0), [retriever_tool],
-        system_prompt="Tu étudies Attention Is All You Need. Recherche les preuves avec retriever_tool. "
-        "Utilise l'image jointe dans la recherche si présente. Cite les identifiants et pages observés. "
-        "Tu peux reformuler si les preuves manquent. Signale les incertitudes. Réponds en français.")
-    content = [dict(type='text', text=question or "Retrouve la figure correspondante et explique-la.")]
-    if image:
-        with Image.open(image) as im:
-            im.thumbnail((768,768))
-            data = BytesIO()
-            im.convert('RGB').save(data,format='JPEG')
-        content.append(dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+b64encode(data.getvalue()).decode())))
-    for update in agent.stream({'messages':[HumanMessage(content=content)]},
-                               config={'recursion_limit':16}, stream_mode='updates'):
-        for node, state in update.items():
-            for msg in state.get('messages', []):
-                calls = getattr(msg,'tool_calls',[])
-                if calls:
-                    print('Action', [(c['name'],c['args']) for c in calls])
-                elif node=='tools':
-                    hits=json.loads(msg.content)
-                    print('Observation', [(h['id'],h['kind'],h['page'],h['score']) for h in hits])
-                else:
-                    print('Réponse', msg.content)
+    def plan(state):
+        previous = state.get('query','')
+        prompt = ("Prepare a short English query to find evidence in the Transformer paper. "
+                  "If an image is available and the user asks about it, request image retrieval. "
+                  f"Image available: {bool(image)}. Question: {question}.")
+        if previous:
+            prompt += f" Previous search was weak. Rephrase: {previous}."
+        structured = llm.with_structured_output(Plan,method='json_schema',include_raw=True).invoke(prompt)
+        proposed = structured['parsed']
+        if proposed and proposed.query.strip():
+            query = proposed.query.strip()
+            use_image = bool(image and proposed.use_image)
+        else:
+            query = question.strip() or 'Transformer architecture figure'
+            use_image = bool(image)
+            print('Plan par défaut : le modèle a renvoyé un plan illisible.')
+        print('Action',retriever_tool.name,query,'image',use_image)
+        return {'query':query,'use_image':use_image,'turns':state.get('turns',0)+1}
+
+    def retrieve(state):
+        raw = retriever_tool.invoke({'query':state['query'],'use_image':state['use_image']})
+        hits = json.loads(raw)
+        print('Observation',[(h['id'],h['kind'],h['page'],h['score']) for h in hits])
+        return {'hits':hits}
+
+    def next_step(state):
+        # Le seuil règle la reformulation, sans interpréter le cosinus comme une probabilité.
+        if state['turns']<2 and state['hits'][0]['score']<.3:
+            return 'planifier'
+        return 'repondre'
+
+    def answer(state):
+        hits = state['hits'][:4]
+        evidence = '\n'.join(f"[{h['id']}, p. {h['page']}] "+
+                             h.get('page_context',h['content']) for h in hits)
+        instruction = ("Réponds en français en trois phrases. Utilise les preuves suivantes et cite "
+                       "la page à l'appui. Si elles sont insuffisantes, dis-le. "
+                       f"Question : {question}\nPreuves :\n{evidence}")
+        content = [dict(type='text',text=instruction)]
+        if image:
+            with Image.open(image) as im:
+                im.thumbnail((640,640))
+                data = BytesIO()
+                im.convert('RGB').save(data,format='JPEG')
+            encoded = b64encode(data.getvalue()).decode()
+            content.append(dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+encoded)))
+        message = llm.invoke([HumanMessage(content=content)])
+        response = message.content if isinstance(message.content,str) else ' '.join(
+            part.get('text','') for part in message.content if isinstance(part,dict))
+        if not response.strip():
+            raise RuntimeError("Le modèle n'a produit aucun texte de synthèse.")
+        references = ', '.join(f"{h['id']} (p. {h['page']})" for h in hits)
+        return {'answer':response.strip()+'\nSources retrouvées : '+references}
+
+    graph = StateGraph(State)
+    graph.add_node('planifier',plan)
+    graph.add_node('chercher',retrieve)
+    graph.add_node('repondre',answer)
+    graph.add_edge(START,'planifier')
+    graph.add_edge('planifier','chercher')
+    graph.add_conditional_edges('chercher',next_step,{'planifier':'planifier','repondre':'repondre'})
+    graph.add_edge('repondre',END)
+    result = graph.compile().invoke({'turns':0})
+    print('Réponse',result['answer'])
+    return result
 
 
 def main():

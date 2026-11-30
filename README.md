@@ -19,7 +19,7 @@ L’interface affiche les meilleurs extraits et les miniatures des figures. Sél
 
 ## Agent et essais
 
-Installer Ollama, puis télécharger un modèle compatible avec vision et appels d’outils. Le choix par défaut est `qwen3-vl:8b`. Le service local doit être démarré. Le paramètre `--model` permet de choisir un autre modèle compatible.
+Installer Ollama, puis télécharger un modèle compatible avec vision et sorties structurées. Le choix par défaut est `qwen3-vl:8b`. Le service local doit être démarré. Le paramètre `--model` permet de choisir un autre modèle compatible.
 
 ```bash
 ollama pull qwen3-vl:8b
@@ -32,4 +32,4 @@ Pour une recherche hybride, copier le chemin d’une figure affichée par l’in
 uv run python rag.py article.pdf --image tableau.jpg --agent --question "Retrouve la figure ou le tableau correspondant. Quelles informations du texte expliquent son rôle ?"
 ```
 
-L’agent LangChain s’exécute sur un graphe LangGraph. Il choisit une requête, reçoit les résultats du retriever et peut reformuler avant de répondre. La console expose les appels d’outils, les observations et les références de la réponse. Comparer le classement texte seul, image seule et hybride sur la même question. Contrôler que les pages citées soutiennent la réponse. Une forte similarité visuelle ne suffit pas à valider une valeur numérique dans un tableau.
+Le graphe LangGraph enchaîne trois nœuds. Le modèle planifie une requête structurée, le nœud de recherche invoque l’outil LangChain et la synthèse reçoit les preuves ainsi que la photo. Une première recherche dont le meilleur cosinus est inférieur à 0,30 déclenche une reformulation unique. La console expose les appels d’outils, les observations et les références de la réponse. Comparer le classement texte seul, image seule et hybride sur la même question. Contrôler que les pages citées soutiennent la réponse. Une forte similarité visuelle ne suffit pas à valider une valeur numérique dans un tableau.

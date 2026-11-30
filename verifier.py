@@ -33,6 +33,7 @@ def main():
         trace = log.getvalue()
         print(trace)
         assert result['hits'] and result['answer'].strip() and 'p. ' in result['answer']
+        assert 'Synthèse indisponible.' not in result['answer'], result['answer']
         assert all(marker in trace for marker in ('Action','Observation','Réponse')), trace
 
 if __name__ == '__main__':

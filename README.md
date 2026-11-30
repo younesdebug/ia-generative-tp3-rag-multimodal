@@ -19,10 +19,10 @@ L’interface affiche les meilleurs extraits et les miniatures des figures. Sél
 
 ## Agent et essais
 
-Installer Ollama, puis télécharger un modèle compatible avec vision et sorties structurées. Le choix par défaut est `qwen3-vl:8b`. Le service local doit être démarré. Le paramètre `--model` permet de choisir un autre modèle compatible.
+Installer Ollama, puis télécharger un modèle compatible avec vision et sorties structurées. Le choix par défaut est `gemma3:4b`. Le service local doit être démarré. Le paramètre `--model` permet de choisir un autre modèle compatible.
 
 ```bash
-ollama pull qwen3-vl:8b
+ollama pull gemma3:4b
 uv run python rag.py article.pdf --agent --question "Pourquoi diviser le produit scalaire par la racine de la dimension des clés ?"
 ```
 

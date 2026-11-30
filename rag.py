@@ -159,11 +159,20 @@ def run_agent(retriever, question, image, model):
                 im.convert('RGB').save(data,format='JPEG')
             encoded = b64encode(data.getvalue()).decode()
             content.append(dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+encoded)))
-        message = llm.invoke([HumanMessage(content=content)])
-        response = message.content if isinstance(message.content,str) else ' '.join(
-            part.get('text','') for part in message.content if isinstance(part,dict))
-        if not response.strip():
-            raise RuntimeError("Le modèle n'a produit aucun texte de synthèse.")
+        def summarize(messages):
+            result = llm.invoke(messages).content
+            if isinstance(result,str):
+                return result.strip()
+            return ' '.join(part.get('text','') for part in result if isinstance(part,dict)).strip()
+
+        response = summarize([HumanMessage(content=content)])
+        if not response and image:
+            print('Nouvel essai de synthèse à partir des extraits et des légendes indexés.')
+            response = summarize([HumanMessage(content=instruction)])
+        if not response:
+            passage = next((h for h in hits if h['kind']=='text'),hits[0])
+            excerpt = passage.get('page_context',passage['content'])
+            response = f"Synthèse indisponible. Extrait documentaire (p. {passage['page']}) : {excerpt}"
         references = ', '.join(f"{h['id']} (p. {h['page']})" for h in hits)
         return {'answer':response.strip()+'\nSources retrouvées : '+references}
 
@@ -187,7 +196,7 @@ def main():
     p.add_argument('--image', type=Path)
     p.add_argument('--index', type=Path, default=Path('index'))
     p.add_argument('--agent', action='store_true')
-    p.add_argument('--model',default='qwen3-vl:8b')
+    p.add_argument('--model',default='gemma3:4b')
     p.add_argument('-k', type=int,default=5)
     args = p.parse_args()
     retriever = Retriever(args.pdf, args.index)

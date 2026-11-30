@@ -1,0 +1,32 @@
+name: Vérification du RAG
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Installer les dépendances CPU
+        run: |
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install open-clip-torch faiss-cpu pymupdf "langchain>=1,<2" "langchain-ollama>=1,<2" streamlit
+      - name: Consulter le papier et tester les trois recherches
+        run: |
+          curl --retry 3 -fsSL https://papers.nips.cc/paper/7181-attention-is-all-you-need.pdf -o article.pdf
+          python verifier.py article.pdf
+      - name: Tester le parcours agentique avec un petit modèle local
+        run: |
+          curl -fsSL https://ollama.com/install.sh -o /tmp/install-ollama.sh
+          sh /tmp/install-ollama.sh
+          ollama serve >/tmp/serve.log 2>&1 &
+          for attempt in {1..45}; do
+            if curl -fsS http://localhost:11434/api/tags >/dev/null; then break; fi
+            sleep 1
+          done
+          ollama pull qwen3-vl:2b
+          python verifier.py article.pdf --model qwen3-vl:2b

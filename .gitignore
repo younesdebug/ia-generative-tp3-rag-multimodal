@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+.env
+data/
+!sav/data/
+index/
+*.pth
+*.egg-info/
